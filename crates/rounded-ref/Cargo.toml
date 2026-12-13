@@ -1,0 +1,10 @@
+[package]
+name = "rounded-ref"
+description = "Arbitrary-precision reference arithmetic with rigorous intervals and correct rounding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]

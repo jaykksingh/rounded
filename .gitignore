@@ -1,0 +1,19 @@
+# Build output
+/target/
+**/*.rs.bk
+
+# Checkers used only for comparison: the CORE-MATH source and the mpmath
+# wheel. Uploaded with the code, never committed. See docs/THIRD_PARTY.md.
+/third_party/
+
+# Exhaustive-run progress files, case lists and reports
+/out/
+
+# Tooling
+node_modules/
+web/dist/
+.venv/
+__pycache__/
+.DS_Store
+*.log
+*.o

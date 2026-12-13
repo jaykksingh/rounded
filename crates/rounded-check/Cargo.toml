@@ -1,0 +1,12 @@
+[package]
+name = "rounded-check"
+description = "Exhaustive, resumable checks of the library against the reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rounded-ref.workspace = true
+rounded.workspace = true
