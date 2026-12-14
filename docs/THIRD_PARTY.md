@@ -28,6 +28,10 @@ directories, complete:
 | --- | --- | --- |
 | `src/binary32/exp` | `expf.c` | none |
 | `src/binary32/log` | `logf.c` | none |
+| `src/binary32/exp2` | `exp2f.c` | none |
+| `src/binary32/log2` | `log2f.c` | none |
+| `src/binary32/exp10` | `exp10f.c` | none |
+| `src/binary32/log10` | `log10f.c` | none |
 | `src/binary32/sin` | `sinf.c` | none |
 | `src/binary32/cos` | `cosf.c` | none |
 | `src/binary32/pow` | `powf.c` | `powf.wc` (460,544 inputs) |
@@ -51,8 +55,9 @@ What this confirms, as the reviewers asked:
   one input pair per line. The files are uploaded; no
   binary32 two-argument function exists in Rounded yet.
 
-Building the comparison (binary32 exp and log; `third_party/` has no `exp2f`
-or `log2f` source, so those two are not compared with CORE-MATH):
+Building the comparison (shown for binary32 exp and log, which are compared
+so far; the `exp2f`, `log2f`, `exp10f` and `log10f` sources are now in the
+upload, and their comparison is the next phase):
 
 ```sh
 cargo build --release
