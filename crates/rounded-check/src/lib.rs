@@ -6,7 +6,8 @@
 //! skips the chunks already done.
 //!
 //! For each input the expected result is computed independently of the
-//! library: a binary64 estimate from the platform's own `exp`, given a wide
+//! library: a binary64 estimate from the platform's own `exp`, `exp2`, `ln`
+//! or `log2`, given a wide
 //! error allowance (2^-47, against the under-one-ulp accuracy such libraries
 //! document), rounded with this crate's own bit-level rounding code. When
 //! that estimate cannot decide the rounding, the arbitrary-precision
@@ -29,31 +30,46 @@ pub const CHUNK: u64 = 1 << CHUNK_BITS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Func {
     Expf,
+    Exp2f,
+    Logf,
+    Log2f,
 }
 
 impl Func {
+    pub const ALL: [Func; 4] = [Func::Expf, Func::Exp2f, Func::Logf, Func::Log2f];
+
     pub fn parse(s: &str) -> Option<Func> {
-        match s {
-            "expf" => Some(Func::Expf),
-            _ => None,
-        }
+        Func::ALL.into_iter().find(|f| f.name() == s)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Func::Expf => "expf",
+            Func::Exp2f => "exp2f",
+            Func::Logf => "logf",
+            Func::Log2f => "log2f",
         }
     }
 
     fn library(self, x: f32, mode: Round) -> f32 {
         match self {
             Func::Expf => rounded::expf_mode(x, mode),
+            Func::Exp2f => rounded::exp2f_mode(x, mode),
+            Func::Logf => rounded::logf_mode(x, mode),
+            Func::Log2f => rounded::log2f_mode(x, mode),
         }
     }
 
     fn expected(self, x: f32, mode: Round) -> (f32, bool) {
         match self {
             Func::Expf => expected_expf(x, mode),
+            Func::Exp2f => expected_exp2f(x, mode),
+            Func::Logf => expected_log(x, mode, f64::ln, |x, m| {
+                rounded_ref::log(f64::from(x), Format::F32, m) as f32
+            }),
+            Func::Log2f => expected_log(x, mode, f64::log2, |x, m| {
+                rounded_ref::log2(f64::from(x), Format::F32, m) as f32
+            }),
         }
     }
 }
@@ -182,29 +198,119 @@ pub fn expected_expf(x: f32, mode: Round) -> (f32, bool) {
     (r, true)
 }
 
+/// Expected exp2 result and whether the reference was needed.
+pub fn expected_exp2f(x: f32, mode: Round) -> (f32, bool) {
+    if x.is_nan() {
+        return (f32::NAN, false);
+    }
+    if x == 0.0 {
+        return (1.0, false);
+    }
+    if x == f32::INFINITY {
+        return (f32::INFINITY, false);
+    }
+    if x == f32::NEG_INFINITY {
+        return (0.0, false);
+    }
+    if x >= 128.0 {
+        // 2^x >= 2^128 overflows (checked at start-up).
+        let r = match mode {
+            Round::Nearest | Round::Up => f32::INFINITY,
+            _ => f32::MAX,
+        };
+        return (r, false);
+    }
+    if x <= -150.0 {
+        // 0 < 2^x <= 2^-150, half the smallest subnormal (checked at start-up).
+        let r = if mode == Round::Up {
+            f32::from_bits(1)
+        } else {
+            0.0
+        };
+        return (r, false);
+    }
+    if x.abs() < TINY {
+        let r = match (x > 0.0, mode) {
+            (true, Round::Up) => f32::from_bits(0x3f80_0001),
+            (false, Round::Down) | (false, Round::Zero) => f32::from_bits(0x3f7f_ffff),
+            _ => 1.0,
+        };
+        return (r, false);
+    }
+    let y = f64::from(x).exp2();
+    let d = y * FILTER_EPS;
+    let a = round_to_f32(y - d, mode);
+    let b = round_to_f32(y + d, mode);
+    if a.to_bits() == b.to_bits() {
+        return (a, false);
+    }
+    (
+        rounded_ref::exp2(f64::from(x), Format::F32, mode) as f32,
+        true,
+    )
+}
+
+/// Expected logarithm (natural or base 2, given the platform's binary64
+/// estimate and the reference) and whether the reference was needed.
+fn expected_log(
+    x: f32,
+    mode: Round,
+    estimate: fn(f64) -> f64,
+    reference: fn(f32, Round) -> f32,
+) -> (f32, bool) {
+    if x.is_nan() || x < 0.0 {
+        return (f32::NAN, false);
+    }
+    if x == 0.0 {
+        return (f32::NEG_INFINITY, false);
+    }
+    if x == f32::INFINITY {
+        return (f32::INFINITY, false);
+    }
+    if x == 1.0 {
+        return (0.0, false);
+    }
+    let y = estimate(f64::from(x));
+    let d = y * FILTER_EPS;
+    let a = round_to_f32(y - d, mode);
+    let b = round_to_f32(y + d, mode);
+    if a.to_bits() == b.to_bits() {
+        return (a, false);
+    }
+    (reference(x, mode), true)
+}
+
 /// Confirm the closed-form regions with the reference before trusting them.
 /// Each rule covers a region where exp is monotone, so checking the
 /// region's edge in every direction is enough: for example, if exp(89)
 /// already rounds upward to infinity, every larger input overflows too.
 pub fn validate_shortcuts(func: Func) -> Result<(), String> {
-    match func {
-        Func::Expf => {
-            let edges = [89.0f32, -104.0, next_below(TINY), -next_below(TINY)];
-            for mode in Round::ALL {
-                for x in edges {
-                    let (rule, _) = expected_expf(x, mode);
-                    let exact = rounded_ref::exp(f64::from(x), Format::F32, mode) as f32;
-                    if rule.to_bits() != exact.to_bits() {
-                        return Err(format!(
-                            "closed-form rule wrong at x = {x:e}, mode {}",
-                            mode.name()
-                        ));
-                    }
-                }
+    let edges: Vec<f32> = match func {
+        Func::Expf => vec![89.0, -104.0, next_below(TINY), -next_below(TINY)],
+        Func::Exp2f => vec![0.0, 128.0, -150.0, next_below(TINY), -next_below(TINY)],
+        // Only the special values (0, 1, infinities, negatives) have rules.
+        Func::Logf | Func::Log2f => vec![1.0, 0.0, -1.0, f32::INFINITY],
+    };
+    for mode in Round::ALL {
+        for &x in &edges {
+            let (rule, _) = func.expected(x, mode);
+            let exact = match func {
+                Func::Expf => rounded_ref::exp(f64::from(x), Format::F32, mode) as f32,
+                Func::Exp2f => rounded_ref::exp2(f64::from(x), Format::F32, mode) as f32,
+                Func::Logf => rounded_ref::log(f64::from(x), Format::F32, mode) as f32,
+                Func::Log2f => rounded_ref::log2(f64::from(x), Format::F32, mode) as f32,
+            };
+            let same = (rule.is_nan() && exact.is_nan()) || rule.to_bits() == exact.to_bits();
+            if !same {
+                return Err(format!(
+                    "closed-form rule wrong for {} at x = {x:e}, mode {}",
+                    func.name(),
+                    mode.name()
+                ));
             }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 fn next_below(x: f32) -> f32 {
@@ -424,24 +530,33 @@ mod tests {
 
     #[test]
     fn shortcuts_are_valid() {
-        validate_shortcuts(Func::Expf).unwrap();
+        for f in Func::ALL {
+            validate_shortcuts(f).unwrap();
+        }
     }
 
     #[test]
     fn small_range_has_no_wrong_results() {
-        for mode in Round::ALL {
-            let cfg = Config {
-                func: Func::Expf,
-                mode,
-                start: 0x3f80_0000,
-                end: 0x3f80_0000 + 3 * CHUNK,
-                threads: 4,
-                progress: None,
-                cases: None,
-            };
-            let s = run(&cfg).unwrap();
-            assert_eq!(s.inputs, 3 * CHUNK);
-            assert_eq!(s.wrong, 0, "{:?}", s.examples);
+        for (func, start) in [
+            (Func::Expf, 0x3f80_0000),
+            (Func::Exp2f, 0x4080_0000),
+            (Func::Logf, 0x3f00_0000),
+            (Func::Log2f, 0x3f80_0000),
+        ] {
+            for mode in Round::ALL {
+                let cfg = Config {
+                    func,
+                    mode,
+                    start,
+                    end: start + 3 * CHUNK,
+                    threads: 4,
+                    progress: None,
+                    cases: None,
+                };
+                let s = run(&cfg).unwrap();
+                assert_eq!(s.inputs, 3 * CHUNK);
+                assert_eq!(s.wrong, 0, "{:?}", s.examples);
+            }
         }
     }
 

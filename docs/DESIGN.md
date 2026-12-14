@@ -21,7 +21,7 @@ round-to-nearest, which its error bounds assume.
 
 Each function has three parts:
 
-1. **Fast path.** Evaluate in binary64 (or double-double later) with a
+1. **Fast path.** Evaluate in binary64 with a
    *proved* relative error bound `eps`.
 2. **Rounding test.** Round both `y (1 - eps)` and `y (1 + eps)` to the
    target format in the requested direction. Rounding is monotone, so if
@@ -45,6 +45,9 @@ depending on the direction.
   result.
 - `func`: enclosures of
   - ln 2 = 2 atanh(1/3), with the series tail bounded by the last term;
+  - exp2(x): x = k + f, then exp(f ln 2) by the same series; integer x is
+    returned exactly;
+  - log2(x) = log(x) / ln 2; powers of two return their exponent exactly;
   - exp(x): x = k ln 2 + r, then exp(r / 2^12) by Taylor series with a
     bounded tail, squared 12 times, then scaled by 2^k;
   - log(x): x = m 2^e with m in [0.75, 1.5), log m = 2 atanh((m-1)/(m+1)),
@@ -99,8 +102,28 @@ multiple of 2^-32 below 1 in magnitude. The rounding test uses 2^-45, which
 also covers the rounding of computing the two ends.
 
 A unit test measures the actual error on 4,000 inputs against a 120-bit
-enclosure and asserts it stays below 2^-47. Later sessions replace this
-hand proof with the interval-arithmetic bound prover (see the roadmap).
+enclosure and asserts it stays below 2^-47.
+
+## `exp2f`, `logf` and `log2f`
+
+All three follow the same shape as `expf`: closed-form results for special
+inputs, a binary64 fast path with a proved relative error bound, the
+rounding test with slack, and the reference as fallback. The bound of each
+fast path is written out in the source file and measured against a 120-bit
+enclosure by a unit test.
+
+| Function | Fast path | Proved bound | Test eps |
+| --- | --- | --- | --- |
+| `exp2f` | k = round(x), r = x - k (exact), t = r ln 2 with a 28-bit high part (product exact), the `expf` polynomial, scale by 2^k | 2^-47 | 2^-45 |
+| `logf` | x = m 2^e with m in [0.707, 1.414], z = (m-1)/(m+1) (both exact), log m = 2 z p(z^2) with p of degree 10, then e ln 2 + log m | 2^-50 | 2^-48 |
+| `log2f` | the same reduction, e + log m / ln 2 | 2^-50 | 2^-48 |
+
+- `exp2f`: integers return the exact power of two (down to the smallest
+  subnormal); x >= 128 overflows; x <= -150 underflows; |x| < 2^-30 has a
+  closed form as for `expf`.
+- `logf`, `log2f`: NaN for negative inputs, -infinity for zero, 0 for 1. For
+  `log2f`, powers of two return their exponent exactly, so the inexact test
+  never sees an exact result.
 
 ## The exhaustive checker (`rounded-check`)
 
@@ -112,7 +135,7 @@ hand proof with the interval-arithmetic bound prover (see the roadmap).
 - Inputs decided by the reference, and any wrong results, are written to
   `out/check-<fn>-<mode>.cases`.
 - The expected value is computed without the library's code: the platform's
-  binary64 `exp`, allowed a 2^-47 error (far more than the under-one-ulp
+  binary64 `exp`, `exp2`, `ln` or `log2`, allowed a 2^-47 error (far more than the under-one-ulp
   accuracy such libraries document), rounded by the checker's own bit-level
   rounding routine. When that cannot decide, the reference decides. The
   closed-form regions are validated against the reference before each run.
@@ -124,17 +147,23 @@ CORE-MATH supply the independent check for those (see
 
 ## Results so far
 
-Measured on the development machine (18 threads):
+Measured on the development machine (Apple silicon, 18 threads):
 
 | Check | Result |
 | --- | --- |
-| `rounded check expf --mode all` | 4 x 2^32 inputs, 0 wrong; about 3 s and 21 CPU-seconds per direction |
-| Inputs decided by the reference | rn 91, rd 125, ru 141, rz 125 |
-| `coremath_compare` vs CORE-MATH `cr_expf`, all 2^32 inputs | 4 x 2^32 inputs, 0 differ; about 6 s |
-| mpmath vs reference and `expf`, 10,000 inputs per case | 200,000 inputs, 0 differ |
-| C interface vs ctypes vs Rust API | 262,208 results, 0 differ |
+| `rounded check <fn> --mode all`, `expf` `exp2f` `logf` `log2f` | 4 x 2^32 inputs each, 0 wrong; 3 to 5 s per direction |
+| Inputs decided by the reference (rn / rd / ru / rz) | expf 91 / 125 / 141 / 125; exp2f 136 / 341 / 341 / 341; logf 350 / 394 / 390 / 390; log2f 530 / 795 / 800 / 797 |
+| `coremath_compare` vs CORE-MATH `cr_expf`, `cr_logf`, all 2^32 inputs | 4 x 2^32 inputs each, 0 differ |
+| mpmath vs reference and library, 10,000 inputs per case | 480,000 inputs, 0 differ |
+| C interface vs ctypes vs Rust API | 1,048,832 results, 0 differ |
 
-The first exhaustive run found one real bug: `expf(+inf)` returned
-`f32::MAX` in `rd` and `rz` because the overflow shortcut caught infinity
-first. It now returns infinity (an exact result) in every direction, and a
-test covers it.
+Two bugs found while building:
+
+- `expf(+inf)` returned `f32::MAX` in `rd` and `rz` because the overflow
+  shortcut caught infinity first. It now returns infinity (an exact result)
+  in every direction, and a test covers it.
+- The first exhaustive run of `exp2f` reported 2 wrong results in each of
+  `rd` and `rz`, at x = +0 and -0. The library was right (2^0 = 1); the
+  checker's tiny-argument rule had no case for zero. Fixed in the checker,
+  and zero is now one of the edges validated against the reference at the
+  start of every run.

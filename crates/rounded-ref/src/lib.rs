@@ -7,7 +7,7 @@
 //! - [`nat`]: natural numbers on 64-bit limbs.
 //! - [`float`]: binary floating point with directed rounding.
 //! - [`interval`]: interval arithmetic on top of directed rounding.
-//! - [`func`]: rigorous enclosures of ln 2, exp and log, and the Ziv loop.
+//! - [`func`]: rigorous enclosures of ln 2, exp, exp2, log and log2, and the Ziv loop.
 //! - [`format`]: rounding to binary32 and binary64 in all four directions.
 
 pub mod float;
@@ -18,4 +18,4 @@ pub mod nat;
 
 pub use float::{Float, Round};
 pub use format::{round_to_format, Format};
-pub use func::{exp, log};
+pub use func::{exp, exp2, log, log2};

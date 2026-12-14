@@ -48,16 +48,20 @@ What this confirms, as the reviewers asked:
   checks these exhaustively, as Rounded does, so the comparison is
   `tools/check/coremath_compare.c` over all 2^32 inputs.
 - **binary32 two-argument functions** (pow, atan2, hypot): `.wc` files exist,
-  one input pair per line. These are the hard cases behind the session 2
-  and 5 targets.
+  one input pair per line. The files are uploaded; no
+  binary32 two-argument function exists in Rounded yet.
 
-Building the comparison (binary32 exp):
+Building the comparison (binary32 exp and log; `third_party/` has no `exp2f`
+or `log2f` source, so those two are not compared with CORE-MATH):
 
 ```sh
 cargo build --release
-cc -O2 -I include -I third_party/core-math/src/binary32/exp \
-   tools/check/coremath_compare.c third_party/core-math/src/binary32/exp/expf.c \
+cc -O2 -I include -DFN=expf tools/check/coremath_compare.c \
+   third_party/core-math/src/binary32/exp/expf.c \
    target/release/librounded.a -lpthread -lm -o coremath_compare
+cc -O2 -I include -DFN=logf tools/check/coremath_compare.c \
+   third_party/core-math/src/binary32/log/logf.c \
+   target/release/librounded.a -lpthread -lm -o coremath_compare_logf
 ./coremath_compare            # all 2^32 inputs, four directions
 ./coremath_compare 3f800000 40000000 4   # a range, 4 threads
 ```
@@ -79,9 +83,3 @@ python3 tools/check/mpmath_reference.py --n 10000
 mpmath is pure Python with no required dependencies. If it cannot be
 installed, the reference is the main oracle and CORE-MATH is the second,
 independent check.
-
-## Hour-0 checklist on the desktop
-
-1. `pip install --no-index` the mpmath wheel; `import mpmath` works.
-2. Build `coremath_compare` with gcc and run it on a small range.
-3. `find third_party/core-math -name '*.wc'` lists the hard-case files above.

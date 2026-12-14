@@ -1,5 +1,7 @@
-/* Compare rounded_expf_mode with CORE-MATH's cr_expf over a range of
-   binary32 bit patterns, in all four rounding directions.
+/* Compare a Rounded binary32 function with CORE-MATH's correctly rounded
+   one over a range of binary32 bit patterns, in all four rounding
+   directions. The function is chosen at build time with -DFN=expf (the
+   default) or -DFN=logf: CORE-MATH's cr_<FN> against rounded_<FN>_mode.
 
    CORE-MATH honours the current floating-point rounding mode, so each block
    of inputs is evaluated with fesetround(mode); the mode is set back to
@@ -7,10 +9,16 @@
    round-to-nearest arithmetic and which takes the direction as an argument.
 
    Build (CORE-MATH source uploaded under third_party/, MIT):
-     cc -O2 -I include -I third_party/core-math/src/binary32/exp \
-        tools/check/coremath_compare.c third_party/core-math/src/binary32/exp/expf.c \
+     cc -O2 -I include -DFN=expf tools/check/coremath_compare.c \
+        third_party/core-math/src/binary32/exp/expf.c \
         target/release/librounded.a -lpthread -lm -o coremath_compare
-   Run:  ./coremath_compare [start end] [threads]   (hex bit patterns) */
+     cc -O2 -I include -DFN=logf tools/check/coremath_compare.c \
+        third_party/core-math/src/binary32/log/logf.c \
+        target/release/librounded.a -lpthread -lm -o coremath_compare_logf
+   Run:  ./coremath_compare [start end] [threads]   (hex bit patterns)
+
+   third_party/ has no exp2f or log2f source, so those two cannot be
+   compared here. */
 #include <fenv.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -20,7 +28,15 @@
 #include <string.h>
 #include "rounded.h"
 
-float cr_expf(float);
+#ifndef FN
+#define FN expf
+#endif
+#define CAT2(a, b) a##b
+#define CAT(a, b) CAT2(a, b)
+#define CR_FN CAT(cr_, FN)
+#define ROUNDED_FN CAT(CAT(rounded_, FN), _mode)
+
+float CR_FN(float);
 
 #define BLOCK 4096
 static const int fe_modes[4] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
@@ -47,10 +63,10 @@ static void *worker(void *arg) {
         for (int i = 0; i < n; i++) x[i] = float_of((uint32_t)(lo + i));
         for (int m = 0; m < 4; m++) {
             fesetround(fe_modes[m]);
-            for (int i = 0; i < n; i++) want[i] = cr_expf(x[i]);
+            for (int i = 0; i < n; i++) want[i] = CR_FN(x[i]);
             fesetround(FE_TONEAREST);
             for (int i = 0; i < n; i++) {
-                uint32_t g = bits_of(rounded_expf_mode(x[i], m));
+                uint32_t g = bits_of(ROUNDED_FN(x[i], m));
                 uint32_t w = bits_of(want[i]);
                 if (g != w && !(is_nan_bits(g) && is_nan_bits(w))) {
                     if (wrong[m]++ < 5) {

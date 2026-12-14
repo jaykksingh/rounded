@@ -41,9 +41,9 @@ use crate::round32::round_f64_to_f32;
 use rounded_ref::{Format, Round};
 
 /// ln 2 truncated to 32 significant bits: 0xB17217F7 / 2^32.
-const LN2_HI: f64 = 2977044471.0 / 4294967296.0;
+pub(crate) const LN2_HI: f64 = 2977044471.0 / 4294967296.0;
 /// ln 2 - LN2_HI, rounded to binary64.
-const LN2_LO: f64 = f64::from_bits(0x3dea_39ef_3579_3c76); // 1.9082149292705877e-10
+pub(crate) const LN2_LO: f64 = f64::from_bits(0x3dea_39ef_3579_3c76); // 1.9082149292705877e-10
 const INV_LN2: f64 = std::f64::consts::LOG2_E;
 
 /// 1 / i! for i = 0..=13, rounded to binary64.
@@ -69,16 +69,22 @@ pub fn exp_core(x: f64) -> f64 {
     let k = (x * INV_LN2).round();
     let r1 = x - k * LN2_HI;
     let r = r1 - k * LN2_LO;
+    // 2^k with |k| <= 151 is a normal double.
+    exp_poly(r) * f64::from_bits(((1023 + k as i64) as u64) << 52)
+}
+
+/// Degree-13 Taylor polynomial of exp at `r`, Horner's rule. Its error
+/// bound is step 2 of the bound above; it is shared with `exp2f`.
+pub(crate) fn exp_poly(r: f64) -> f64 {
     let mut p = COEFFS[13];
     for &c in COEFFS[..13].iter().rev() {
         p = p * r + c;
     }
-    // 2^k with |k| <= 151 is a normal double.
-    p * f64::from_bits(((1023 + k as i64) as u64) << 52)
+    p
 }
 
 /// 2^-30.
-const TINY: f32 = f32::from_bits(0x3080_0000);
+pub(crate) const TINY: f32 = f32::from_bits(0x3080_0000);
 
 /// Relative error bound of the rounding test, including slack for computing
 /// the two ends of the interval in binary64.

@@ -22,6 +22,24 @@ float rounded_expf(float x);
    treated as ROUNDED_TONEAREST. */
 float rounded_expf_mode(float x, int mode);
 
+/* 2^x, correctly rounded to nearest (ties to even). */
+float rounded_exp2f(float x);
+
+/* The same, correctly rounded in the given direction. */
+float rounded_exp2f_mode(float x, int mode);
+
+/* natural logarithm of x (NaN for x < 0, -inf for x = 0), correctly rounded to nearest (ties to even). */
+float rounded_logf(float x);
+
+/* The same, correctly rounded in the given direction. */
+float rounded_logf_mode(float x, int mode);
+
+/* base-2 logarithm of x (NaN for x < 0, -inf for x = 0), correctly rounded to nearest (ties to even). */
+float rounded_log2f(float x);
+
+/* The same, correctly rounded in the given direction. */
+float rounded_log2f_mode(float x, int mode);
+
 #ifdef __cplusplus
 }
 #endif

@@ -66,6 +66,12 @@ pub fn exp_interval(x: &Float, prec: u64) -> Interval {
     let k = (x.approx_f64() / std::f64::consts::LN_2).round() as i64;
     let kln2 = ln2(w + 16).mul(&Interval::point(Float::from_i64(k)), w + 16);
     let r = Interval::point(x.clone()).sub(&kln2, w);
+    exp_reduced(&r, w).mul_pow2(k)
+}
+
+/// exp(r) for an interval r of magnitude below about 1/2 (the argument of
+/// [`exp_interval`] after reduction), summed with working precision `w`.
+fn exp_reduced(r: &Interval, w: u64) -> Interval {
     // exp(r) = exp(r / 2^s)^(2^s); a small r / 2^s makes the series short.
     let s = 12;
     let rr = r.mul_pow2(-s);
@@ -86,7 +92,23 @@ pub fn exp_interval(x: &Float, prec: u64) -> Interval {
     for _ in 0..s {
         sum = sum.square_nonzero(w);
     }
-    sum.mul_pow2(k)
+    sum
+}
+
+/// An interval containing 2^x, with relative width about 2^-prec.
+/// Needs |x| <= 1100.
+pub fn exp2_interval(x: &Float, prec: u64) -> Interval {
+    assert!(
+        x.abs().cmp_abs(&Float::from_i64(1100)) != std::cmp::Ordering::Greater,
+        "exp2_interval needs |x| <= 1100"
+    );
+    let w = prec + 30;
+    // x = k + f with |f| <= 1/2; the subtraction is exact at this precision.
+    let k = x.approx_f64().round() as i64;
+    let exact = x.man.bits() + 2 * x.exp.unsigned_abs() + 64;
+    let f = x.sub(&Float::from_i64(k), exact, Round::Nearest);
+    let r = Interval::point(f).mul(&ln2(w + 16), w + 16);
+    exp_reduced(&r, w).mul_pow2(k)
 }
 
 /// An interval containing log(x) for x > 0, with width about 2^-prec
@@ -143,6 +165,13 @@ pub fn log_interval(x: &Float, prec: u64) -> Interval {
     }
     let eln2 = ln2(w + 16).mul(&Interval::point(Float::from_i64(e)), w + 16);
     eln2.add(&log_m, w)
+}
+
+/// An interval containing log2(x) for x > 0 that is not a power of two
+/// (for a power of two the enclosure would straddle the exact integer).
+pub fn log2_interval(x: &Float, prec: u64) -> Interval {
+    let w = prec + 30;
+    log_interval(x, w).div_positive(&ln2(w), w)
 }
 
 /// Round an enclosure, raising precision until both ends agree.
@@ -219,6 +248,77 @@ pub fn log(x: f64, fmt: Format, mode: Round) -> f64 {
     }
     let xf = Float::from_f64(x);
     ziv(fmt, mode, |p| log_interval(&xf, p))
+}
+
+/// Correctly rounded 2^x, with the same conventions as [`exp`].
+pub fn exp2(x: f64, fmt: Format, mode: Round) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if x == f64::NEG_INFINITY {
+        return 0.0;
+    }
+    // 2^1100 overflows both formats; 2^-1100 is below half the smallest
+    // subnormal of both.
+    if x > 1100.0 {
+        return overflow(fmt, false, mode);
+    }
+    if x < -1100.0 {
+        return if mode == Round::Up {
+            fmt.min_subnormal()
+        } else {
+            0.0
+        };
+    }
+    // Integer arguments give exact powers of two, which the Ziv loop could
+    // never decide (the true value is itself a rounding boundary).
+    if x == x.trunc() {
+        return round_to_format(&Float::one().mul_pow2(x as i64), fmt, mode);
+    }
+    let xf = Float::from_f64(x);
+    // For tiny |x|, 1 + x/2 and 1 + x enclose 2^x (ln 2 > 1/2), both exact.
+    if xf.msb_exp() < -(fmt.precision() as i64) - 10 {
+        let exact = (2 * (xf.man.bits() as i64 - xf.exp) + 8) as u64;
+        let half = xf.mul_pow2(-1);
+        let (a, b) = if x > 0.0 { (&half, &xf) } else { (&xf, &half) };
+        let lo = Float::one().add(a, exact, Round::Nearest);
+        let hi = Float::one().add(b, exact, Round::Nearest);
+        let ra = round_to_format(&lo, fmt, mode);
+        let rb = round_to_format(&hi, fmt, mode);
+        if ra.to_bits() == rb.to_bits() {
+            return ra;
+        }
+    }
+    ziv(fmt, mode, |p| exp2_interval(&xf, p))
+}
+
+/// Correctly rounded base-2 logarithm, with the same conventions as [`exp`].
+pub fn log2(x: f64, fmt: Format, mode: Round) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::NAN;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    // Powers of two have an exact integer logarithm; the Ziv loop could
+    // never decide them.
+    let bits = x.to_bits();
+    let field = (bits >> 52) as i64;
+    let frac = bits & ((1u64 << 52) - 1);
+    if field != 0 && frac == 0 {
+        return (field - 1023) as f64;
+    }
+    if field == 0 && frac.is_power_of_two() {
+        return (63 - i64::from(frac.leading_zeros()) - 1074) as f64;
+    }
+    let xf = Float::from_f64(x);
+    ziv(fmt, mode, |p| log2_interval(&xf, p))
 }
 
 #[cfg(test)]
@@ -322,5 +422,52 @@ mod tests {
         // log(2^-1074) = -1074 ln 2 = -744.44007192138126...
         let v = log(min, Format::F64, Round::Nearest);
         assert!((v + 744.440_071_921_381_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn exp2_and_log2_known_values() {
+        use std::f64::consts::SQRT_2;
+        assert_eq!(exp2(0.5, Format::F64, Round::Nearest), SQRT_2);
+        assert_eq!(exp2(10.0, Format::F64, Round::Down), 1024.0);
+        assert_eq!(exp2(-1074.0, Format::F64, Round::Down), f64::from_bits(1));
+        assert_eq!(exp2(-1075.0, Format::F64, Round::Nearest), 0.0);
+        assert_eq!(exp2(-1075.0, Format::F64, Round::Up), f64::from_bits(1));
+        assert_eq!(exp2(1024.0, Format::F64, Round::Zero), f64::MAX);
+        assert_eq!(exp2(128.0, Format::F32, Round::Nearest), f64::INFINITY);
+        assert_eq!(log2(8.0, Format::F64, Round::Up), 3.0);
+        assert_eq!(log2(0.25, Format::F32, Round::Down), -2.0);
+        assert_eq!(log2(f64::from_bits(1), Format::F64, Round::Down), -1074.0);
+        assert_eq!(
+            log2(f64::MAX, Format::F64, Round::Down),
+            1_023.999_999_999_999_9
+        );
+        assert_eq!(
+            log2(10.0, Format::F64, Round::Nearest),
+            std::f64::consts::LOG2_10
+        );
+        assert_eq!(
+            exp2(1.0 / 3.0, Format::F64, Round::Nearest),
+            1.259_921_049_894_873_2
+        );
+        assert!(log2(-2.0, Format::F64, Round::Nearest).is_nan());
+        assert_eq!(log2(0.0, Format::F64, Round::Nearest), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn exp2_tiny_and_directed() {
+        let x = 2f64.powi(-100);
+        assert_eq!(exp2(x, Format::F64, Round::Nearest), 1.0);
+        assert_eq!(exp2(x, Format::F64, Round::Up), 1.0 + f64::EPSILON);
+        assert_eq!(exp2(-x, Format::F64, Round::Down), 1.0 - f64::EPSILON / 2.0);
+        for v in [0.3, -7.77, 50.5, 1e-5] {
+            let d = exp2(v, Format::F64, Round::Down);
+            let u = exp2(v, Format::F64, Round::Up);
+            assert_eq!(u.to_bits(), d.to_bits() + 1, "x = {v}");
+        }
+        for v in [0.3, 3.0, 1e-300, 1e300, 0.999] {
+            let d = log2(v, Format::F64, Round::Down);
+            let u = log2(v, Format::F64, Round::Up);
+            assert!(d < u, "x = {v}");
+        }
     }
 }

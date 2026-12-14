@@ -13,7 +13,8 @@ from the uploaded wheel:  pip install --no-index third_party/mpmath/mpmath-*.whl
 
 Usage:
   python3 tools/check/mpmath_reference.py [--n 10000] [--seed 1]
-      [--bin target/release/rounded] [--funcs exp,log,lib-expf]
+      [--bin target/release/rounded]
+      [--funcs exp,log,exp2,log2,lib-expf,lib-logf,lib-exp2f,lib-log2f]
 Exit status 1 if any result differs.
 """
 
@@ -91,13 +92,20 @@ def mpf_parts(v):
     return bool(sign), int(man), int(exp)
 
 
+def base_func(func):
+    """exp, exp2, log or log2, for a reference or library function name."""
+    if func.startswith("lib-"):
+        return func[4:-1]
+    return func
+
+
 def correctly_rounded(func, x, fmt, mode):
     """Correctly rounded func(x) using mpmath with a Ziv loop."""
     prec = 128
     while True:
         mp.prec = prec
         xv = mpmath.mpf(x)
-        v = mpmath.exp(xv) if func == "exp" else mpmath.log(xv)
+        v = {"exp": mpmath.exp, "exp2": lambda t: mpmath.power(2, t), "log": mpmath.log, "log2": lambda t: mpmath.log(t, 2)}[func](xv)
         neg, man, exp = mpf_parts(v)
         # Interval v * (1 +- 2^-(prec-10)), endpoints exact.
         slack_exp = exp + man.bit_length() - (prec - 10)
@@ -118,13 +126,16 @@ def special(func, x, fmt, mode):
     """Results the Ziv loop cannot or need not compute; None otherwise."""
     if math.isnan(x):
         return math.nan
-    if func in ("exp", "lib-expf"):
+    base = base_func(func)
+    if base in ("exp", "exp2"):
         if x == math.inf:
             return math.inf
         if x == -math.inf:
             return 0.0
         if x == 0:
             return 1.0
+        if base == "exp2" and x == int(x):
+            return round_exact(False, 1, int(x), fmt, mode)
         return None
     if x < 0:
         return math.nan
@@ -134,13 +145,21 @@ def special(func, x, fmt, mode):
         return math.inf
     if x == 1:
         return 0.0
+    if base == "log2":
+        m, e = math.frexp(x)
+        if m == 0.5:
+            return float(e - 1)
     return None
 
 
 def random_input(rng, func, fmt):
     p, emin, emax = FORMATS[fmt]
-    if func in ("exp", "lib-expf"):
-        lo, hi = (-104.0, 89.0) if fmt == "f32" else (-746.0, 710.0)
+    base = base_func(func)
+    if base in ("exp", "exp2"):
+        if base == "exp":
+            lo, hi = (-104.0, 89.0) if fmt == "f32" else (-746.0, 710.0)
+        else:
+            lo, hi = (-150.0, 128.0) if fmt == "f32" else (-1075.0, 1024.0)
         r = rng.random()
         if r < 0.7:
             x = rng.uniform(lo, hi)
@@ -161,12 +180,12 @@ def main():
     ap.add_argument("--n", type=int, default=10000, help="inputs per function, format and mode")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--bin", default="target/release/rounded")
-    ap.add_argument("--funcs", default="exp,log,lib-expf")
+    ap.add_argument("--funcs", default="exp,log,exp2,log2,lib-expf,lib-logf,lib-exp2f,lib-log2f")
     args = ap.parse_args()
     rng = random.Random(args.seed)
     jobs = []
     for func in args.funcs.split(","):
-        fmts = ["f32"] if func == "lib-expf" else ["f32", "f64"]
+        fmts = ["f32"] if func.startswith("lib-") else ["f32", "f64"]
         for fmt in fmts:
             for mode in MODES:
                 for _ in range(args.n):
@@ -185,7 +204,7 @@ def main():
     for (func, fmt, mode, x), got_hex in zip(jobs, out):
         want = special(func, x, fmt, mode)
         if want is None:
-            want = correctly_rounded("exp" if func == "lib-expf" else func, x, fmt, mode)
+            want = correctly_rounded(base_func(func), x, fmt, mode)
         got = int(got_hex, 16)
         key = (func, fmt, mode)
         total, wrong = stats.get(key, (0, 0))
